@@ -463,6 +463,101 @@ fun McpSetupScreen() {
             }
         }
 
+        // ── Live Android API Bridge (:9898) & Jarvis CLI Suite ───────────────
+        val isBridgeOnline by com.jarves.mh.bridge.AndroidApiBridgeServer.isRunning.collectAsState()
+        LaunchedEffect(Unit) {
+            com.jarves.mh.bridge.AndroidApiBridgeServer.start(context)
+        }
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF090D18)),
+            shape = RoundedCornerShape(12.dp),
+            border = CardDefaults.outlinedCardBorder().copy(
+                brush = androidx.compose.ui.graphics.SolidColor(Color(0xFF1E293B))
+            )
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            "⚡ JARVIS & ANDROID API BRIDGE (:9898)",
+                            color = Color(0xFF00F0FF),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Text(
+                            "Available in both Termux & PRoot via `jarvis` and `android` CLI",
+                            color = Color(0xFF64748B),
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (isBridgeOnline) Color(0xFF065F46) else Color(0xFF7F1D1D))
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = if (isBridgeOnline) "PORT :9898" else "OFFLINE",
+                            color = Color.White,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                }
+
+                val cliCheatsheet = """
+jarvis diagnostics                  # 10-point system & service health
+jarvis torch on                     # Toggle hardware flashlight
+jarvis speak "Build completed"      # Native Android Text-to-Speech
+jarvis volume up                    # Adjust or set audio stream volume
+jarvis memory set stack "Kotlin"    # Persistent on-device AI memory
+jarvis capture                      # CLI text wireframe of current screen
+jarvis tap 540 1200                 # Rootless accessibility touch injection
+jarvis ask "set timer for 5 min"    # Instant natural-language execution
+                """.trimIndent()
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color.Black)
+                        .padding(10.dp)
+                ) {
+                    Text(
+                        text = cliCheatsheet,
+                        color = Color(0xFF34D399),
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        lineHeight = 14.sp
+                    )
+                }
+
+                Button(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(cliCheatsheet))
+                        Toast.makeText(context, "Copied Jarvis CLI cheatsheet", Toast.LENGTH_SHORT).show()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E293B)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        "📋 Copy Jarvis CLI Cheatsheet",
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = Color.White
+                    )
+                }
+            }
+        }
+
         Spacer(Modifier.height(24.dp))
     }
 }

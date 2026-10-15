@@ -30,8 +30,98 @@ import com.jarves.mh.cursor.CursorEngine
 import com.jarves.mh.cursor.CursorOverlayManager
 import com.jarves.mh.cursor.CursorServer
 
+import androidx.compose.foundation.clickable
+import com.jarves.mh.capture.StorageManager
+
+private enum class StudioSubTab(val label: String) {
+    CONTROL("🎯 Control"),
+    SPOOF("⚡ Spoof"),
+    ARCHIVES("📂 Archives"),
+    JARVIS("🧠 Jarvis")
+}
+
 @Composable
-fun CursorTab(onOpenCapture: (CaptureRecord) -> Unit) {
+fun CursorTab(onOpenCapture: (CaptureRecord) -> Unit = {}) {
+    val context = LocalContext.current
+    var selectedSubTab by remember { mutableStateOf(StudioSubTab.CONTROL) }
+    var activeCaptureRecord by remember { mutableStateOf<CaptureRecord?>(null) }
+    val records by StorageManager.recordsFlow.collectAsState()
+
+    LaunchedEffect(Unit) {
+        StorageManager.refresh(context)
+    }
+
+    val openRecord: (CaptureRecord) -> Unit = { record ->
+        activeCaptureRecord = record
+        onOpenCapture(record)
+    }
+
+    activeCaptureRecord?.let { rec ->
+        CliViewerDialog(
+            record = rec,
+            onDismiss = { activeCaptureRecord = null }
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF040711))
+    ) {
+        // ── Studio Mode Switcher ─────────────────────────────────────────────
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color(0xFF070B14))
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            StudioSubTab.entries.forEach { tab ->
+                val selected = selectedSubTab == tab
+                val labelText = if (tab == StudioSubTab.ARCHIVES && records.isNotEmpty()) {
+                    "${tab.label} (${records.size})"
+                } else {
+                    tab.label
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (selected) Color(0xFF0284C7) else Color(0xFF0C1322))
+                        .border(
+                            1.dp,
+                            if (selected) Color(0xFF00F0FF) else Color(0xFF1E293B),
+                            RoundedCornerShape(8.dp)
+                        )
+                        .clickable { selectedSubTab = tab }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = labelText,
+                        color = if (selected) Color.White else Color(0xFF94A3B8),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            when (selectedSubTab) {
+                StudioSubTab.CONTROL -> CursorControlContent(onOpenCapture = openRecord)
+                StudioSubTab.SPOOF -> CaptureTab(onOpenCapture = openRecord)
+                StudioSubTab.ARCHIVES -> SpoofArchivesSection(onSelectRecord = openRecord)
+                StudioSubTab.JARVIS -> JarvisHubSection()
+            }
+        }
+    }
+}
+
+@Composable
+private fun CursorControlContent(onOpenCapture: (CaptureRecord) -> Unit) {
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
     val isOverlayActive by CursorOverlayManager.isOverlayActive.collectAsState()

@@ -365,14 +365,7 @@ object DesktopCommanderManager {
      *
      * Also appends ANDROID_BRIDGE_URL to /root/.bashrc so it is always set.
      */
-    private fun installAndroidHelperScript(rootfs: File, bridgeUrl: String) {
-        try {
-            val binDir = File(rootfs, "usr/local/bin")
-            binDir.mkdirs()
-
-            // ── android CLI ─────────────────────────────────────────────────────
-            val script = File(binDir, "android")
-            script.writeText("""
+    private fun buildAndroidCliScript(bridgeUrl: String): String = """
 #!/usr/bin/env bash
 BRIDGE="${'$'}{ANDROID_BRIDGE_URL:-$bridgeUrl}"
 CMD="${'$'}1"; shift 2>/dev/null
@@ -386,6 +379,56 @@ case "${'$'}CMD" in
   key)    /system/bin/input keyevent "${'$'}1" ;;
   battery)  curl -sf "${'$'}BRIDGE/battery" ;;
   wifi)     curl -sf "${'$'}BRIDGE/wifi" ;;
+  torch|flashlight)
+    if [ -z "${'$'}1" ]; then curl -sf "${'$'}BRIDGE/torch"
+    else curl -sf "${'$'}BRIDGE/torch" -X POST -H 'Content-Type: application/json' -d "{\"state\":\"${'$'}1\"}"; fi ;;
+  vibrate)  curl -sf "${'$'}BRIDGE/vibrate" -X POST -H 'Content-Type: application/json' -d "{\"duration_ms\":${'$'}{1:-250}}" ;;
+  volume)
+    if [ -z "${'$'}1" ]; then curl -sf "${'$'}BRIDGE/volume"
+    elif [[ "${'$'}1" =~ ^[0-9]+${'$'} ]]; then curl -sf "${'$'}BRIDGE/volume" -X POST -H 'Content-Type: application/json' -d "{\"level\":${'$'}1,\"stream\":\"${'$'}{2:-music}\"}"
+    else curl -sf "${'$'}BRIDGE/volume" -X POST -H 'Content-Type: application/json' -d "{\"action\":\"${'$'}1\",\"stream\":\"${'$'}{2:-music}\"}"; fi ;;
+  brightness)
+    if [ -z "${'$'}1" ]; then curl -sf "${'$'}BRIDGE/brightness"
+    else curl -sf "${'$'}BRIDGE/brightness" -X POST -H 'Content-Type: application/json' -d "{\"level\":${'$'}1}"; fi ;;
+  speak|tts) curl -sf "${'$'}BRIDGE/speak" -X POST -H 'Content-Type: application/json' -d "{\"text\":\"${'$'}*\"}" ;;
+  toast)     curl -sf "${'$'}BRIDGE/toast" -X POST -H 'Content-Type: application/json' -d "{\"text\":\"${'$'}*\"}" ;;
+  media)     curl -sf "${'$'}BRIDGE/media" -X POST -H 'Content-Type: application/json' -d "{\"action\":\"${'$'}{1:-play_pause}\",\"query\":\"${'$'}{2:-}\"}" ;;
+  timer)     curl -sf "${'$'}BRIDGE/timer" -X POST -H 'Content-Type: application/json' -d "{\"seconds\":${'$'}{1:-300},\"label\":\"${'$'}{2:-Jarvis Timer}\"}" ;;
+  alarm)     curl -sf "${'$'}BRIDGE/alarm" -X POST -H 'Content-Type: application/json' -d "{\"hour\":${'$'}{1:-7},\"minute\":${'$'}{2:-0},\"label\":\"${'$'}{3:-Jarvis Alarm}\"}" ;;
+  navigate)  curl -sf "${'$'}BRIDGE/navigate" -X POST -H 'Content-Type: application/json' -d "{\"destination\":\"${'$'}*\"}" ;;
+  whatsapp)  curl -sf "${'$'}BRIDGE/whatsapp" -X POST -H 'Content-Type: application/json' -d "{\"number\":\"${'$'}1\",\"text\":\"${'$'}{*:2}\"}" ;;
+  call)      curl -sf "${'$'}BRIDGE/call" -X POST -H 'Content-Type: application/json' -d "{\"number\":\"${'$'}1\"}" ;;
+  sms)       curl -sf "${'$'}BRIDGE/sms" -X POST -H 'Content-Type: application/json' -d "{\"number\":\"${'$'}1\",\"text\":\"${'$'}{*:2}\"}" ;;
+  memory)
+    if [ "${'$'}1" = "set" ] || [ "${'$'}1" = "remember" ]; then
+      curl -sf "${'$'}BRIDGE/memory" -X POST -H 'Content-Type: application/json' -d "{\"action\":\"remember\",\"key\":\"${'$'}2\",\"value\":\"${'$'}{*:3}\"}"
+    elif [ "${'$'}1" = "forget" ] || [ "${'$'}1" = "del" ]; then
+      curl -sf "${'$'}BRIDGE/memory" -X POST -H 'Content-Type: application/json' -d "{\"action\":\"forget\",\"key\":\"${'$'}2\"}"
+    else
+      curl -sf "${'$'}BRIDGE/memory?query=${'$'}{1:-}"
+    fi ;;
+  notes)
+    if [ "${'$'}1" = "add" ] || [ "${'$'}1" = "save" ]; then
+      curl -sf "${'$'}BRIDGE/notes" -X POST -H 'Content-Type: application/json' -d "{\"action\":\"save\",\"title\":\"${'$'}2\",\"body\":\"${'$'}{*:3}\"}"
+    else
+      curl -sf "${'$'}BRIDGE/notes?query=${'$'}{1:-}"
+    fi ;;
+  pins)
+    if [ "${'$'}1" = "add" ] || [ "${'$'}1" = "create" ]; then
+      curl -sf "${'$'}BRIDGE/pins" -X POST -H 'Content-Type: application/json' -d "{\"action\":\"create\",\"title\":\"${'$'}2\",\"value\":\"${'$'}{*:3}\"}"
+    else
+      curl -sf "${'$'}BRIDGE/pins"
+    fi ;;
+  reminders)
+    if [ "${'$'}1" = "add" ] || [ "${'$'}1" = "create" ]; then
+      curl -sf "${'$'}BRIDGE/reminders" -X POST -H 'Content-Type: application/json' -d "{\"action\":\"create\",\"title\":\"${'$'}{*:2}\"}"
+    else
+      curl -sf "${'$'}BRIDGE/reminders"
+    fi ;;
+  miniapp)   curl -sf "${'$'}BRIDGE/miniapp" ;;
+  diagnostics|health|doctor) curl -sf "${'$'}BRIDGE/diagnostics" ;;
+  processes) curl -sf "${'$'}BRIDGE/processes?limit=${'$'}{1:-50}" ;;
+  ask|command) curl -sf "${'$'}BRIDGE/command" -X POST -H 'Content-Type: application/json' -d "{\"input\":\"${'$'}*\"}" ;;
   clipboard)
     if [ "${'$'}1" = "set" ]; then shift; curl -sf "${'$'}BRIDGE/clipboard" -X POST -H 'Content-Type: application/json' -d "{\"text\":\"${'$'}*\"}"
     else curl -sf "${'$'}BRIDGE/clipboard" | python3 -c "import sys,json; print(json.load(sys.stdin).get('text',''))" 2>/dev/null; fi ;;
@@ -403,11 +446,26 @@ case "${'$'}CMD" in
   contacts) curl -sf "${'$'}BRIDGE/contacts" ;;
   help|"")
     echo "NATIVE: shell, key, open, launch, screen, device, packages, settings"
-    echo "BRIDGE: battery, wifi, clipboard, tap, swipe, type, notify, capture, location" ;;
+    echo "BRIDGE: battery, wifi, clipboard, tap, swipe, type, notify, capture, location, contacts"
+    echo "JARVIS: torch, vibrate, volume, brightness, speak, toast, media, timer, alarm, navigate, whatsapp, call, sms, memory, notes, pins, reminders, miniapp, diagnostics, processes, ask" ;;
   *) /system/bin/sh -c "${'$'}CMD ${'$'}*" ;;
 esac
-""".trimIndent())
+""".trimIndent()
+
+    private fun installAndroidHelperScript(rootfs: File, bridgeUrl: String) {
+        try {
+            val binDir = File(rootfs, "usr/local/bin")
+            binDir.mkdirs()
+
+            // ── android & jarvis CLIs ──────────────────────────────────────────
+            val cliText = buildAndroidCliScript(bridgeUrl)
+            val script = File(binDir, "android")
+            script.writeText(cliText)
             script.setExecutable(true)
+
+            val jarvisScript = File(binDir, "jarvis")
+            jarvisScript.writeText(cliText)
+            jarvisScript.setExecutable(true)
 
             // ── adb shim — maps adb shell to /system/bin/sh directly ───────────
             val adbScript = File(binDir, "adb")
@@ -488,13 +546,15 @@ alias screenrecord='screenrecord' service='service' svc='svc'
                 bashrc.appendText("export PATH=\"/system/bin:/system/xbin:/vendor/bin:\$PATH\"\n")
             }
 
-            Log.i(TAG, "Android helper + adb shim installed at ${binDir.absolutePath}")
+            Log.i(TAG, "Android + Jarvis helper & adb shim installed at ${binDir.absolutePath}")
         } catch (e: Exception) {
             Log.w(TAG, "Could not install android helper: ${e.message}")
         }
     }
 
     private fun ensureTermuxPatched(appCtx: Context) {
+        val bridgeUrl = "http://localhost:${com.jarves.mh.bridge.AndroidApiBridgeServer.PORT}"
+        val cliBody = buildAndroidCliScript(bridgeUrl)
         val patchScript = """
             # 1. Mount /tmp as tmpfs so standard unix redirects (> /tmp/file) succeed
             if command -v su >/dev/null 2>&1; then
@@ -502,7 +562,7 @@ alias screenrecord='screenrecord' service='service' svc='svc'
             fi
 
             # 2. Setup Termux profile.pre and .bashrc for full PATH resolution
-            mkdir -p /data/data/com.termux/files/usr/etc /data/data/com.termux/files/home
+            mkdir -p /data/data/com.termux/files/usr/etc /data/data/com.termux/files/home /data/data/com.termux/files/usr/bin
             cat << 'ENV_EOF' > /data/data/com.termux/files/usr/etc/profile.pre
 export HOME="/data/data/com.termux/files/home"
 export PATH="/data/data/com.termux/files/usr/bin:/data/data/com.termux/files/usr/bin/applets:/system/bin:/system/xbin:/product/bin:/apex/com.android.runtime/bin:/vendor/bin"
@@ -552,6 +612,14 @@ fi
 exec /system/bin/app_process -Xnoimage-dex2oat / com.termux.termuxam.Am "$@"
 AM_EOF
             chmod 755 /data/data/com.termux/files/usr/bin/am
+
+            # Install android & jarvis CLI into Termux /usr/bin
+            cat << 'ANDROID_CLI_EOF' > /data/data/com.termux/files/usr/bin/android
+$cliBody
+ANDROID_CLI_EOF
+            chmod 755 /data/data/com.termux/files/usr/bin/android
+            cp /data/data/com.termux/files/usr/bin/android /data/data/com.termux/files/usr/bin/jarvis
+            chmod 755 /data/data/com.termux/files/usr/bin/jarvis
 
             # 4. Patch Desktop Commander Node.js files
             node -e '

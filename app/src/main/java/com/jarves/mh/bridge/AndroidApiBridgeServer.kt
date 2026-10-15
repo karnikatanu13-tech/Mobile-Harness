@@ -17,11 +17,11 @@ import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Build
 import android.provider.ContactsContract
-import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.jarves.mh.capture.ScreenSpoofAccessibilityService
 import com.jarves.mh.cursor.CursorEngine
 import kotlinx.coroutines.*
@@ -30,8 +30,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
 import java.io.OutputStream
 import java.net.ServerSocket
 import java.net.Socket
@@ -40,18 +38,21 @@ import java.util.concurrent.CompletableFuture
 
 /**
  * AndroidApiBridgeServer — a local HTTP server on port 9898 that exposes full
- * Android system capabilities to programs running inside the PRoot Linux
- * environment (e.g. Desktop Commander / the AI's terminal session).
+ * Android system + Jarvis capabilities to programs running inside PRoot Linux
+ * or Termux (e.g. Desktop Commander, Claude Code, Antigravity, or custom scripts).
  *
- * It is the app-side equivalent of Termux:API.  Every endpoint can be called
- * with a plain HTTP request from inside PRoot:
+ * It is the unified app-side equivalent of Termux:API + Jarvis Native Agent.
+ * Every endpoint can be called with a plain HTTP request or via the `android` / `jarvis` CLI:
  *
- *   curl http://localhost:9898/shell -d '{"cmd":"pm list packages"}'
- *   curl http://localhost:9898/tap   -d '{"x":540,"y":1200}'
+ *   curl http://localhost:9898/shell       -d '{"cmd":"pm list packages"}'
+ *   curl http://localhost:9898/tap         -d '{"x":540,"y":1200}'
  *   curl http://localhost:9898/battery
- *   curl http://localhost:9898/clipboard
- *   curl http://localhost:9898/open  -d '{"url":"https://google.com"}'
- *   ... etc.
+ *   curl http://localhost:9898/torch       -d '{"state":true}'
+ *   curl http://localhost:9898/volume      -d '{"action":"up"}'
+ *   curl http://localhost:9898/speak       -d '{"text":"Build complete"}'
+ *   curl http://localhost:9898/memory      -d '{"action":"remember","key":"stack","value":"Kotlin"}'
+ *   curl http://localhost:9898/diagnostics
+ *   curl http://localhost:9898/command     -d '{"input":"set timer for 5 minutes"}'
  */
 object AndroidApiBridgeServer {
 
@@ -69,6 +70,7 @@ object AndroidApiBridgeServer {
     fun start(context: Context) {
         if (_isRunning.value) return
         val appCtx = context.applicationContext
+        JarvisStateStore.refreshFlows(appCtx)
         scope.launch {
             try {
                 val ss = ServerSocket(PORT)
@@ -133,6 +135,8 @@ object AndroidApiBridgeServer {
                 sendResponse(output, 200, "OK", "text/plain", "")
                 return
             }
+
+            val stateDir = JarvisStateStore.stateDir(ctx)
 
             val response: JSONObject = when (path) {
                 // ── Termux execution & status ──────────────────────────────
@@ -201,6 +205,251 @@ object AndroidApiBridgeServer {
                     sendNotification(ctx, title, msg)
                 }
 
+                // ── Toast & TTS Speak (Jarvis) ─────────────────────────────
+                "/toast" -> {
+                    val text = json?.optString("text") ?: query["text"] ?: ""
+                    JarvisStateStore.showToast(ctx, text)
+                }
+                "/speak", "/tts" -> {
+                    val text = json?.optString("text") ?: query["text"] ?: ""
+                    JarvisStateStore.speak(ctx, text)
+                }
+
+                // ── Hardware Controls: Torch, Vibrate, Volume, Brightness ──
+                "/torch", "/flashlight" -> {
+                    if (method == "GET" && json == null && !query.containsKey("state")) {
+                        JSONObject().put("success", true).put("state", JarvisStateStore.isTorchOn())
+                    } else {
+                        val stateStr = json?.optString("state") ?: query["state"] ?: ""
+                        val enable = when (stateStr.lowercase()) {
+                            "true", "1", "on", "enable" -> true
+                            "false", "0", "off", "disable" -> false
+                            "toggle" -> !JarvisStateStore.isTorchOn()
+                            else -> json?.optBoolean("state", !JarvisStateStore.isTorchOn()) ?: !JarvisStateStore.isTorchOn()
+                        }
+                        JarvisStateStore.setTorch(ctx, enable)
+                    }
+                }
+                "/vibrate" -> {
+                    val ms = json?.optLong("duration_ms", json.optLong("durationMs", 250L))
+                        ?: query["duration_ms"]?.toLongOrNull() ?: 250L
+                    JarvisStateStore.vibrate(ctx, ms)
+                }
+                "/volume" -> {
+                    if (method == "GET" && json == null && !query.containsKey("level") && !query.containsKey("action")) {
+                        JarvisStateStore.getVolumes(ctx)
+                    } else {
+                        val stream = json?.optString("stream", "music") ?: query["stream"] ?: "music"
+                        val level = if (json != null && json.has("level")) json.optInt("level") else query["level"]?.toIntOrNull()
+                        val action = json?.optString("action")?.takeIf { it.isNotBlank() } ?: query["action"]
+                        JarvisStateStore.setOrAdjustVolume(ctx, stream, level, action)
+                    }
+                }
+                "/brightness" -> {
+                    if (method == "GET" && json == null && !query.containsKey("level")) {
+                        JarvisStateStore.getBrightness(ctx)
+                    } else {
+                        val level = json?.optInt("level", 128) ?: query["level"]?.toIntOrNull() ?: 128
+                        JarvisStateStore.setBrightness(ctx, level)
+                    }
+                }
+
+                // ── Media, Timer, Alarm, Navigation, Comms (Jarvis) ────────
+                "/media" -> {
+                    val action = json?.optString("action", "play_pause") ?: query["action"] ?: "play_pause"
+                    val qStr = json?.optString("query", "") ?: query["query"] ?: ""
+                    JarvisStateStore.controlMedia(ctx, action, qStr)
+                }
+                "/timer" -> {
+                    val secs = json?.optInt("seconds", 0)?.takeIf { it > 0 }
+                        ?: ((json?.optInt("minutes", 0) ?: query["minutes"]?.toIntOrNull() ?: 5) * 60)
+                    val label = json?.optString("label", "Jarvis Timer") ?: query["label"] ?: "Jarvis Timer"
+                    JarvisStateStore.setTimer(ctx, secs, label)
+                }
+                "/alarm" -> {
+                    val hour = json?.optInt("hour", 7) ?: query["hour"]?.toIntOrNull() ?: 7
+                    val minute = json?.optInt("minute", 0) ?: query["minute"]?.toIntOrNull() ?: 0
+                    val label = json?.optString("label", "Jarvis Alarm") ?: query["label"] ?: "Jarvis Alarm"
+                    JarvisStateStore.setAlarm(ctx, hour, minute, label)
+                }
+                "/navigate" -> {
+                    val dest = json?.optString("destination") ?: query["destination"] ?: ""
+                    JarvisStateStore.navigateTo(ctx, dest)
+                }
+                "/whatsapp" -> {
+                    val num = json?.optString("number") ?: query["number"] ?: ""
+                    val text = json?.optString("text", "") ?: query["text"] ?: ""
+                    JarvisStateStore.openWhatsApp(ctx, num, text)
+                }
+                "/call" -> {
+                    val num = json?.optString("number") ?: query["number"] ?: ""
+                    JarvisStateStore.placeCall(ctx, num)
+                }
+                "/sms" -> {
+                    val num = json?.optString("number") ?: query["number"] ?: ""
+                    val text = json?.optString("text", "") ?: query["text"] ?: ""
+                    JarvisStateStore.sendSms(ctx, num, text)
+                }
+
+                // ── Persistent State: Memory, Notes, Pins, Reminders ───────
+                "/memory" -> {
+                    if (method == "POST") {
+                        val action = (json?.optString("action", "remember") ?: "remember").lowercase()
+                        when (action) {
+                            "forget", "delete" -> {
+                                val k = json?.optString("key") ?: query["key"] ?: ""
+                                val removed = JarvisStateStore.forgetMemory(stateDir, k)
+                                JSONObject().put("success", removed).put("key", k)
+                            }
+                            else -> {
+                                val k = json?.optString("key") ?: query["key"] ?: ""
+                                val v = json?.optString("value") ?: query["value"] ?: ""
+                                val topic = json?.optString("topic", "general") ?: "general"
+                                if (k.isBlank()) errorJson("Missing 'key'")
+                                else {
+                                    val item = JarvisStateStore.rememberMemory(stateDir, k, v, topic)
+                                    JSONObject().put("success", true).put("memory", item.toJson())
+                                }
+                            }
+                        }
+                    } else {
+                        val qStr = query["query"] ?: query["key"] ?: ""
+                        val topic = query["topic"] ?: ""
+                        val items = JarvisStateStore.recallMemory(stateDir, qStr, topic)
+                        val arr = JSONArray()
+                        items.forEach { arr.put(it.toJson()) }
+                        JSONObject().put("success", true).put("count", items.size).put("memories", arr)
+                    }
+                }
+                "/notes" -> {
+                    if (method == "POST") {
+                        val action = (json?.optString("action", "save") ?: "save").lowercase()
+                        if (action == "delete") {
+                            val id = json?.optString("id") ?: json?.optString("title") ?: ""
+                            val removed = JarvisStateStore.deleteNote(stateDir, id)
+                            JSONObject().put("success", removed).put("deleted", id)
+                        } else {
+                            val title = json?.optString("title", "Note") ?: "Note"
+                            val noteBody = json?.optString("body", "") ?: ""
+                            val id = json?.optString("id")?.takeIf { it.isNotBlank() }
+                            val item = JarvisStateStore.saveNote(stateDir, title, noteBody, id)
+                            JSONObject().put("success", true).put("note", item.toJson())
+                        }
+                    } else {
+                        val qStr = query["query"] ?: ""
+                        val items = JarvisStateStore.listNotes(stateDir, qStr)
+                        val arr = JSONArray()
+                        items.forEach { arr.put(it.toJson()) }
+                        JSONObject().put("success", true).put("count", items.size).put("notes", arr)
+                    }
+                }
+                "/pins" -> {
+                    if (method == "POST") {
+                        val action = (json?.optString("action", "create") ?: "create").lowercase()
+                        if (action == "dismiss" || action == "delete") {
+                            val id = json?.optString("id") ?: json?.optString("title") ?: ""
+                            val removed = JarvisStateStore.dismissPin(stateDir, id)
+                            JSONObject().put("success", removed).put("dismissed", id)
+                        } else {
+                            val title = json?.optString("title", "Pin") ?: "Pin"
+                            val value = json?.optString("value", "") ?: ""
+                            val item = JarvisStateStore.createPin(stateDir, title, value)
+                            JSONObject().put("success", true).put("pin", item.toJson())
+                        }
+                    } else {
+                        val items = JarvisStateStore.listPins(stateDir)
+                        val arr = JSONArray()
+                        items.forEach { arr.put(it.toJson()) }
+                        JSONObject().put("success", true).put("count", items.size).put("pins", arr)
+                    }
+                }
+                "/reminders" -> {
+                    if (method == "POST") {
+                        val action = (json?.optString("action", "create") ?: "create").lowercase()
+                        when (action) {
+                            "complete", "done" -> {
+                                val id = json?.optString("id") ?: json?.optString("title") ?: ""
+                                val ok = JarvisStateStore.completeReminder(stateDir, id)
+                                JSONObject().put("success", ok).put("id", id)
+                            }
+                            "delete" -> {
+                                val id = json?.optString("id") ?: json?.optString("title") ?: ""
+                                val ok = JarvisStateStore.deleteReminder(stateDir, id)
+                                JSONObject().put("success", ok).put("id", id)
+                            }
+                            else -> {
+                                val title = json?.optString("title", "Reminder") ?: "Reminder"
+                                val due = json?.optLong("due_epoch_ms", System.currentTimeMillis() + 3_600_000L)
+                                    ?: (System.currentTimeMillis() + 3_600_000L)
+                                val item = JarvisStateStore.createReminder(stateDir, title, due)
+                                JSONObject().put("success", true).put("reminder", item.toJson())
+                            }
+                        }
+                    } else {
+                        val includeAll = query["all"] == "true"
+                        val items = JarvisStateStore.listReminders(stateDir, includeAll)
+                        val arr = JSONArray()
+                        items.forEach { arr.put(it.toJson()) }
+                        JSONObject().put("success", true).put("count", items.size).put("reminders", arr)
+                    }
+                }
+
+                // ── JarvisBrowser HTML5 Mini-App Engine ────────────────────
+                "/miniapp" -> {
+                    if (method == "POST") {
+                        val action = (json?.optString("action", "render") ?: "render").lowercase()
+                        when (action) {
+                            "delete" -> {
+                                val appId = json?.optString("app_id") ?: ""
+                                val ok = JarvisStateStore.deleteMiniApp(stateDir, appId)
+                                JSONObject().put("success", ok).put("app_id", appId)
+                            }
+                            "launch" -> {
+                                val appId = json?.optString("app_id") ?: ""
+                                val app = JarvisStateStore.listMiniAppsInDir(stateDir)
+                                    .firstOrNull { it.appId == appId }
+                                if (app == null) errorJson("Mini-app not found: $appId")
+                                else {
+                                    launchMiniAppFile(ctx, app.file)
+                                    JSONObject().put("success", true).put("miniapp", app.toJson())
+                                }
+                            }
+                            else -> {
+                                val appId = json?.optString("app_id", "app") ?: "app"
+                                val title = json?.optString("title", appId) ?: appId
+                                val html = json?.optString("html", "") ?: ""
+                                val css = json?.optString("css", "") ?: ""
+                                val js = json?.optString("js", "") ?: ""
+                                if (html.isBlank()) errorJson("Missing 'html'")
+                                else {
+                                    val app = JarvisStateStore.renderMiniApp(stateDir, appId, title, html, css, js)
+                                    if (json?.optBoolean("launch", true) == true) {
+                                        launchMiniAppFile(ctx, app.file)
+                                    }
+                                    JSONObject().put("success", true).put("miniapp", app.toJson())
+                                }
+                            }
+                        }
+                    } else {
+                        val items = JarvisStateStore.listMiniAppsInDir(stateDir)
+                        val arr = JSONArray()
+                        items.forEach { arr.put(it.toJson()) }
+                        JSONObject().put("success", true).put("count", items.size).put("miniapps", arr)
+                    }
+                }
+
+                // ── Diagnostics, Processes & Instant Natural Command ───────
+                "/diagnostics", "/health", "/doctor" -> JarvisStateStore.diagnosticsJson(ctx)
+                "/processes" -> {
+                    val limit = (query["limit"]?.toIntOrNull() ?: json?.optInt("limit", 50) ?: 50).coerceIn(1, 250)
+                    runShell("ps -A -o USER,PID,PPID,NAME,ARGS 2>/dev/null | head -n ${limit + 1}")
+                }
+                "/command", "/ask" -> {
+                    val inputCmd = json?.optString("input") ?: query["input"] ?: ""
+                    if (inputCmd.isBlank()) errorJson("Missing 'input'")
+                    else JarvisStateStore.executeNaturalCommand(ctx, inputCmd)
+                }
+
                 // ── Tap / gesture via CursorEngine ─────────────────────────
                 "/tap" -> {
                     val x = (json?.optDouble("x") ?: query["x"]?.toDoubleOrNull() ?: 540.0).toFloat()
@@ -262,6 +511,23 @@ object AndroidApiBridgeServer {
     }
 
     // ── Endpoint implementations ───────────────────────────────────────────
+
+    private fun launchMiniAppFile(ctx: Context, file: java.io.File) {
+        try {
+            val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", file)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "text/html")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            ctx.startActivity(intent)
+        } catch (_: Exception) {
+            runCatching {
+                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.fromFile(file)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                })
+            }
+        }
+    }
 
     /** Run any Android shell command and return stdout+stderr */
     private fun runShell(cmd: String): JSONObject {
@@ -574,29 +840,50 @@ object AndroidApiBridgeServer {
 
     private fun helpJson(): JSONObject {
         val endpoints = JSONArray(listOf(
-            "/shell         POST {cmd[, env]}           — Run Android shell or Termux command",
-            "/termux/exec   POST {cmd[, timeout_ms]}    — Run command in Termux (unrestricted)",
-            "/termux/status GET                         — Termux installation & permission status",
-            "/battery       GET                         — Battery level, status, temp",
-            "/wifi          GET                         — Network / WiFi info",
-            "/clipboard     GET|POST {text}             — Read or write clipboard",
-            "/location      GET                         — GPS location (needs permission)",
-            "/packages      GET                         — List installed apps",
-            "/open          POST {url}                  — Open URL in browser",
-            "/launch        POST {package}              — Launch app by package name",
-            "/notify        POST {title, message}       — Send a notification",
-            "/tap           POST {x, y}                 — Tap screen at coordinates",
-            "/swipe         POST {x1,y1,x2,y2,duration} — Swipe gesture",
-            "/type          POST {text}                 — Type text via input",
-            "/key           POST {key}                  — Key event (back/home/power/etc)",
-            "/screen        GET                         — Screen resolution & density",
-            "/device        GET                         — Device model, Android version",
-            "/contacts      GET                         — Contact list (needs permission)",
-            "/capture       GET                         — CLI text wireframe of current screen",
-            "/settings      GET|POST {key[, value]}     — Android Settings read/write"
+            "/shell         POST {cmd[, env]}                      — Run Android shell or Termux command",
+            "/termux/exec   POST {cmd[, timeout_ms]}               — Run command in Termux (unrestricted)",
+            "/termux/status GET                                    — Termux installation & permission status",
+            "/battery       GET                                    — Battery level, status, temp",
+            "/wifi          GET                                    — Network / WiFi info",
+            "/clipboard     GET|POST {text}                        — Read or write clipboard",
+            "/torch         GET|POST {state}                       — Flashlight on/off/toggle",
+            "/vibrate       POST {duration_ms}                     — Vibrate device",
+            "/volume        GET|POST {stream, level, action}       — Read or adjust audio streams",
+            "/brightness    GET|POST {level}                       — Read or set screen brightness (0-255)",
+            "/speak         POST {text}                            — Native Android Text-to-Speech",
+            "/toast         POST {text}                            — Show native Android Toast message",
+            "/media         POST {action[, query]}                 — Media playback (play/pause/next/prev)",
+            "/timer         POST {seconds|minutes[, label]}        — Start countdown timer",
+            "/alarm         POST {hour, minute[, label]}           — Set system alarm",
+            "/navigate      POST {destination}                     — Google Maps turn-by-turn navigation",
+            "/whatsapp      POST {number[, text]}                  — Open WhatsApp chat with text",
+            "/call          POST {number}                          — Open dialer / place phone call",
+            "/sms           POST {number, text}                    — Open SMS composer",
+            "/memory        GET|POST {action, key, value, topic}   — Jarvis persistent on-device memory",
+            "/notes         GET|POST {action, title, body}         — Jarvis persistent notes",
+            "/pins          GET|POST {action, title, value}        — Jarvis sticky pins",
+            "/reminders     GET|POST {action, title, due_epoch_ms} — Jarvis reminders",
+            "/miniapp       GET|POST {action, app_id, html, ...}   — JarvisBrowser HTML5 mini-app engine",
+            "/diagnostics   GET                                    — 10-point system & service health check",
+            "/processes     GET ?limit=50                          — Running process table",
+            "/command       POST {input}                           — Zero-latency natural language router",
+            "/location      GET                                    — GPS location (needs permission)",
+            "/packages      GET                                    — List installed apps",
+            "/open          POST {url}                             — Open URL in browser",
+            "/launch        POST {package}                         — Launch app by package name",
+            "/notify        POST {title, message}                  — Send a notification",
+            "/tap           POST {x, y}                            — Tap screen at coordinates",
+            "/swipe         POST {x1,y1,x2,y2,duration}            — Swipe gesture",
+            "/type          POST {text}                            — Type text via input",
+            "/key           POST {key}                             — Key event (back/home/power/etc)",
+            "/screen        GET                                    — Screen resolution & density",
+            "/device        GET                                    — Device model, Android version",
+            "/contacts      GET                                    — Contact list (needs permission)",
+            "/capture       GET                                    — CLI text wireframe of current screen",
+            "/settings      GET|POST {key[, value]}                — Android Settings read/write"
         ))
         return JSONObject().apply {
-            put("name", "Android API Bridge")
+            put("name", "Android API Bridge (Jarvis Edition)")
             put("port", PORT)
             put("endpoints", endpoints)
         }
